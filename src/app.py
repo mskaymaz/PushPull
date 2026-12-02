@@ -373,6 +373,11 @@ class MainWindow(QMainWindow):
         self.toolbar.set_busy(True)
 
         for row, options in jobs:
+            repo = next((r for r in self._repos if r.path == row.repo_path), None)
+            if repo is not None:
+                options.repo_name = repo.name
+                options.release_target = repo.release_target
+                options.release_dir = repo.release_dir
             row.clear_logs()
             row.set_status(RepoStatus.RUNNING, "Sırada...")
             self._run_steps[row.repo_path] = [s.capitalize() for s in options.selected_steps()]

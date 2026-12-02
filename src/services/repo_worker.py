@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 from src.models.repo_models import RepoRunResult, RepoStatus
-from src.services import git_ops
+from src.services import git_ops, release_sync
 
 PIPELINE_ORDER = ("fetch", "analyze", "stash", "pull", "commit", "push")
 
@@ -23,6 +23,9 @@ class PipelineOptions:
     commit: bool = False
     push: bool = False
     commit_message: str = ""
+    repo_name: str = ""
+    release_target: str = ""
+    release_dir: str = ""
 
     def selected_steps(self) -> list[str]:
         """Return enabled steps in the fixed safe execution order."""
@@ -99,11 +102,17 @@ class RepoWorker(QRunnable):
                             "veya değişiklikleri commit'leyin."
                         ],
                     )
-            return git_ops.pull(self.repo_path)
+            pull_res = git_ops.pull(self.repo_path)
+            if not pull_res.success:
+                return pull_res
+            return self._apply_release_sync(pull_res, release_sync.sync_release_on_pull)
         if step == "commit":
             return git_ops.commit(self.repo_path, self.options.commit_message)
         if step == "push":
-            return git_ops.push(self.repo_path)
+            push_res = git_ops.push(self.repo_path)
+            if not push_res.success:
+                return push_res
+            return self._apply_release_sync(push_res, release_sync.sync_release_on_push)
 
         return RepoRunResult(
             repo_path=self.repo_path,
@@ -111,4 +120,32 @@ class RepoWorker(QRunnable):
             success=False,
             status=RepoStatus.ERROR,
             message=f"Bilinmeyen adım: {step}",
+        )
+
+    def _apply_release_sync(self, git_res: RepoRunResult, sync_fn) -> RepoRunResult:
+        """Run release sync after git pull/push and merge logs and status."""
+        ok, note, sync_logs = sync_fn(
+            self.repo_path,
+            self.options.repo_name,
+            self.options.release_target,
+            self.options.release_dir,
+        )
+        merged_logs = [*git_res.logs, *sync_logs]
+        if not ok:
+            return RepoRunResult(
+                repo_path=git_res.repo_path,
+                step=git_res.step,
+                success=False,
+                status=RepoStatus.ERROR,
+                message=note or git_res.message,
+                logs=merged_logs,
+            )
+        summary = f"{git_res.message} | {note}" if note else git_res.message
+        return RepoRunResult(
+            repo_path=git_res.repo_path,
+            step=git_res.step,
+            success=True,
+            status=RepoStatus.SUCCESS,
+            message=summary,
+            logs=merged_logs,
         )
